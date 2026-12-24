@@ -1,0 +1,26 @@
+---
+# Homepage: the look and layout that go with services.example.yaml.
+# Merge this into your own settings.yaml. Group names must match services.yaml exactly.
+theme: dark
+color: slate
+headerStyle: clean
+cardBlur: md
+statusStyle: dot
+useEqualHeights: true
+
+layout:
+  Lab Health:
+    tab: Overview
+    icon: mdi-heart-pulse
+    style: row
+    columns: 4
+  Lab Flow:
+    tab: Overview
+    icon: mdi-transit-connection-variant
+    style: row
+    columns: 1
+  Virtualization:
+    tab: Overview
+    icon: mdi-server
+    style: row
+    columns: 2

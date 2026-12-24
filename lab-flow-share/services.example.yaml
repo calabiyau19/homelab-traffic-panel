@@ -1,0 +1,100 @@
+---
+# Homepage (gethomepage.dev): example services.yaml for the live lab tiles.
+# Copy the groups you want into your own services.yaml and change the addresses.
+#
+# Every {{HOMEPAGE_VAR_...}} is a placeholder. Homepage fills it in from an environment variable
+# with the same name on its container, so no password has to be written in this file.
+
+- Lab Health:
+    # Any Prometheus query can become a tile. All four use node_exporter.
+    - Servers:
+        icon: mdi-server-network
+        href: http://192.168.1.10:9090/targets
+        description: node_exporter on every VM
+        widget:
+          type: prometheusmetric
+          url: http://192.168.1.10:9090
+          refreshInterval: 15000
+          metrics:
+            - label: Up
+              query: count(up{job="node"} == 1)
+              format:
+                type: number
+            - label: "Off"
+              query: count(up{job="node"} == 0) or vector(0)
+              format:
+                type: number
+            - label: Busiest CPU
+              query: max(100 * (1 - avg by (instance)(rate(node_cpu_seconds_total{mode="idle"}[1m]))))
+              format:
+                type: percent
+                options:
+                  maximumFractionDigits: 0
+            - label: Into my PC
+              query: sum(rate(node_network_receive_bytes_total{instance="192.168.1.50:9100",device!~"lo|docker.*|veth.*|br-.*|tailscale.*|wg.*"}[1m]))
+              format:
+                type: byterate
+
+    # Speedtest Tracker only tests by itself if its container has SPEEDTEST_SCHEDULE set,
+    # for example: SPEEDTEST_SCHEDULE=0 */6 * * *
+    - Speedtest:
+        icon: speedtest-tracker.png
+        href: http://192.168.1.21:8080
+        description: Last test
+        widget:
+          type: speedtest
+          url: http://192.168.1.21:8080
+
+    - What's Up Docker:
+        icon: whats-up-docker.png
+        href: http://192.168.1.21:3005
+        description: Which containers have updates
+        widget:
+          type: whatsupdocker
+          url: http://192.168.1.21:3005
+          # If yours needs a login, see https://gethomepage.dev/widgets/services/whatsupdocker/
+
+    - Prometheus:
+        icon: prometheus.png
+        href: http://192.168.1.10:9090
+        description: metrics & alerting
+        widget:
+          type: prometheus
+          url: http://192.168.1.10:9090
+
+# The animated panel. Needs flow.html in a folder mounted at /app/public/data (see README.md)
+- Lab Flow:
+    - Live traffic:
+        icon: mdi-transit-connection-variant
+        description: every server's traffic, live from Prometheus (hover a row for details)
+        widget:
+          type: iframe
+          name: labflow
+          src: /data/flow.html
+          classes: h-96
+          allowScrolling: "no"
+
+# Use a read-only Proxmox API token here, not your root login.
+- Virtualization:
+    - Proxmox 1:
+        icon: proxmox.svg
+        href: https://192.168.1.11:8006
+        description: pve1
+        widget:
+          type: proxmox
+          url: https://192.168.1.11:8006
+          username: "{{HOMEPAGE_VAR_PVE1_TOKEN_ID}}"      # looks like homepage@pam!homepage
+          password: "{{HOMEPAGE_VAR_PVE1_TOKEN_SECRET}}"
+          node: pve1                                      # the node's name in Proxmox
+          fields: ["vms", "resources.cpu", "resources.mem"]
+    - Proxmox 2:
+        icon: proxmox.svg
+        href: https://192.168.1.12:8006
+        description: pve2
+        widget:
+          type: proxmox
+          url: https://192.168.1.12:8006
+          username: "{{HOMEPAGE_VAR_PVE2_TOKEN_ID}}"
+          password: "{{HOMEPAGE_VAR_PVE2_TOKEN_SECRET}}"
+          node: pve2
+          fields: ["vms", "resources.cpu", "resources.mem"]
