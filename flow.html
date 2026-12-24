@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lab flow</title>
+<!-- Live homelab traffic panel. One self-contained file: plain JavaScript + SVG, no libraries.
+     Your browser asks Prometheus (node_exporter metrics) for numbers every 15 s and redraws the picture.
+     The moving dashes are a CSS animation; line thickness and speed follow the real traffic.
+     It starts with made-up demo data. To use your own, edit the SETTINGS block below and set DEMO to false. -->
+<style>
+  html, body { margin: 0; background: transparent; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  svg { display: block; width: 100%; height: auto; }
+  /* Real-size text (2026-12-09): the drawing is laid out at the frame's own pixel width instead of a 1200-wide
+     picture stretched ~1.4x, so these sizes are what you see. 15 px matches the Storage tab. */
+  .t  { fill: #e2e8f0; font-size: 15px; }
+  .tm { fill: #94a3b8; font-size: 13px; }
+  .th { fill: #f1f5f9; font-size: 17px; font-weight: 600; }
+  .big { fill: #f8fafc; font-size: 26px; font-weight: 600; }
+  .box { fill: rgba(255,255,255,0.045); stroke: rgba(255,255,255,0.14); stroke-width: 1; }
+  .row:hover rect.hit { fill: rgba(255,255,255,0.06); }
+  @keyframes flow { to { stroke-dashoffset: calc(-16px - 2 * var(--gap, 6px)); } }
+  .fl { stroke-dasharray: 8px var(--gap, 6px); stroke-linecap: round; fill: none; animation: flow var(--dur, 1s) linear infinite; }
+  .base { fill: none; stroke-linecap: round; opacity: .18; }
+  @media (prefers-reduced-motion: reduce) { .fl { animation: none; } }
+</style>
+</head>
+<body>
+<svg id="v" viewBox="0 0 1200 380" role="img" aria-label="Live homelab traffic"></svg>
+<script>
+// ===== SETTINGS: change these to match your lab =====
+const DEMO = true;                                   // true = made-up data. Set to false once the lines below are yours
+const PROM = `http://192.168.1.10:9090`;             // your Prometheus, as reached from your BROWSER
+const REFRESH_MS = 15000;
+const JOB = `node`;                                  // job_name of node_exporter in prometheus.yml
+const BOX1 = { title: `pve1`, ip: `192.168.1.11` };  // Proxmox host 1. Every VM not listed in BOX2_VMS goes here
+const BOX2 = { title: `pve2`, ip: `192.168.1.12` };  // Proxmox host 2
+const BOX2_VMS = [`192.168.1.21`, `192.168.1.22`, `192.168.1.23`];   // IPs of the VMs that live on host 2
+const PC = { title: `my-pc`, ip: `192.168.1.50` };   // the computer on the right-hand side
+const GATEWAY_TEXT = `Router`;                       // small text in the Internet box
+const NETWORK_TEXT = `Router and switches`;          // small text in the Home network box
+// Optional: a counter on the PC with labels direction="in|out" and peer="lan|internet".
+// Without it the panel draws one line to the PC, which is fine.
+const SPLIT_METRIC = `pc_traffic_bytes_total`;
+// Interfaces to skip so traffic is not counted twice (bridges, containers, VPN tunnels)
+const IFACES = `device!~"lo|docker.*|veth.*|br-.*|tailscale.*|virbr.*|tap.*|fw.*|vmbr.*|wg.*"`;
+// ===== end of settings =====
+const Q = {
+  up:  `up{job="${JOB}"}`,
+  rx:  `sum by (instance)(rate(node_network_receive_bytes_total{${IFACES}}[1m]))`,
+  tx:  `sum by (instance)(rate(node_network_transmit_bytes_total{${IFACES}}[1m]))`,
+  cpu: `100 * (1 - avg by (instance)(rate(node_cpu_seconds_total{mode="idle"}[1m])))`,
+  mem: `100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)`,
+  hrx: `rate(node_network_receive_bytes_total{device="vmbr0"}[1m])`,          // Proxmox host own traffic
+  htx: `rate(node_network_transmit_bytes_total{device="vmbr0"}[1m])`,
+  lap: `rate(${SPLIT_METRIC}[1m])`,                                              // optional LAN / internet split
+};
+if (window.top === window) document.documentElement.style.background = `#1e293b`;   // opened on its own: dark page (in an iframe it stays transparent)
+const NS = `http://www.w3.org/2000/svg`;
+const svg = document.getElementById(`v`);
+
+// made-up numbers for demo mode
+function demo(expr) {
+  const names = { [BOX1.ip]: BOX1.title, [BOX2.ip]: BOX2.title, [PC.ip]: PC.title,
+    "192.168.1.31": `media-vm`, "192.168.1.32": `photos-vm`, "192.168.1.33": `files-vm`, "192.168.1.34": `notes-vm`, "192.168.1.35": `test-vm` };
+  BOX2_VMS.forEach((a, i) => { names[a] = [`docker-vm`, `proxy-vm`, `git-vm`][i] || `vm-${i + 1}`; });
+  const key = Object.keys(Q).find(k => Q[k] === expr), r = (lo, hi) => lo + Math.random() * (hi - lo);
+  if (key === `lap`) return [[`in`, `lan`, 4e6], [`in`, `internet`, 9e5], [`out`, `lan`, 2e5], [`out`, `internet`, 6e4]]
+    .map(([direction, peer, v]) => ({ metric: { direction, peer }, value: [0, String(v * r(0.5, 1.5))] }));
+  return Object.entries(names).map(([a, hostname], i) => {
+    const v = key === `up` ? (hostname === `test-vm` ? 0 : 1) : key === `cpu` ? r(1, 70) : key === `mem` ? r(20, 80) : 10 ** r(3, 6.3);
+    return { metric: { instance: `${a}:9100`, hostname }, value: [0, String(v)] };
+  });
+}
+async function q(expr) {
+  if (DEMO) return demo(expr);
+  const r = await fetch(`${PROM}/api/v1/query?query=${encodeURIComponent(expr)}`);
+  if (!r.ok) throw new Error(`Prometheus ${r.status}`);
+  return (await r.json()).data.result;
+}
+const ip = inst => inst.split(`:`)[0];
+function fmtRate(b) {
+  if (b == null || isNaN(b)) return `–`;
+  if (b < 1000) return `${Math.round(b)} B/s`;
+  if (b < 1e6) return `${(b / 1e3).toFixed(b < 1e4 ? 1 : 0)} KB/s`;
+  return `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB/s`;
+}
+const mag = b => Math.log10(1 + (b || 0) / 1000);                  // 0 at idle, ~3 at 1 MB/s
+const width = b => Math.min(10, 1.5 + mag(b) * 2.6);
+const dur = b => Math.max(0.25, Math.min(3, 2.6 / (1 + mag(b) * 1.6)));
+function el(tag, attrs, parent, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  (parent || svg).appendChild(e);
+  return e;
+}
+function cpuColor(c) { return c >= 85 ? `#f87171` : c >= 60 ? `#fbbf24` : `#2dd4bf`; }
+
+function drawHostBox(x, y, w, title, hosts, pve) {
+  const cols = 2, colW = (w - 32) / cols, rowH = 30;
+  const rows = Math.ceil(hosts.length / cols);
+  const h = 52 + rows * rowH + 10;
+  el(`rect`, { x, y, width: w, height: h, rx: 14, class: `box` });
+  el(`text`, { x: x + 16, y: y + 30, class: `th` }, null, title);
+  const live = hosts.filter(s => s.up);
+  const own = pve && pve.up ? (pve.hrx || 0) + (pve.htx || 0) : 0;
+  const tot = live.reduce((a, s) => a + (s.rx || 0) + (s.tx || 0), 0) + own;
+  el(`text`, { x: x + w - 16, y: y + 30, class: `tm`, "text-anchor": `end` }, null, `${live.length} VMs up · ${fmtRate(tot)}`);
+  // the Proxmox host itself, next to its name
+  const hg = el(`g`, {});
+  const hx = x + 32 + title.length * 10;   // just after the title
+  if (pve && pve.up) {
+    el(`title`, {}, hg, `${title} host (${pve.ip})\nOwn traffic in ${fmtRate(pve.hrx)} · out ${fmtRate(pve.htx)}\nCPU ${Math.round(pve.cpu)}% · memory ${Math.round(pve.mem)}%`);
+    el(`rect`, { x: hx, y: y + 21, width: 46, height: 6, rx: 3, fill: `rgba(255,255,255,0.1)` }, hg);
+    el(`rect`, { x: hx, y: y + 21, width: Math.max(2, 46 * Math.min(100, pve.cpu) / 100), height: 6, rx: 3, fill: cpuColor(pve.cpu) }, hg);
+    el(`text`, { x: hx + 54, y: y + 29, class: `tm` }, hg, `host CPU ${Math.round(pve.cpu)}% · mem ${Math.round(pve.mem)}% · ${fmtRate(own)}`);
+  } else {
+    el(`text`, { x: hx, y: y + 29, class: `tm` }, hg, `host: no data`);
+  }
+  hosts.forEach((s, i) => {
+    const cx = x + 16 + Math.floor(i / rows) * colW, cy = y + 50 + (i % rows) * rowH;
+    const g = el(`g`, { class: `row` });
+    el(`title`, {}, g, s.up ? `${s.name} (${s.ip})\nIn ${fmtRate(s.rx)} · out ${fmtRate(s.tx)}\nCPU ${Math.round(s.cpu)}% · memory ${Math.round(s.mem)}%` : `${s.name} (${s.ip}) is offline or powered off`);
+    el(`rect`, { x: cx - 6, y: cy, width: colW - 4, height: rowH - 4, rx: 6, fill: `transparent`, class: `hit` }, g);
+    el(`circle`, { cx: cx + 4, cy: cy + 13, r: 4.5, fill: s.up ? `#34d399` : `#64748b` }, g);
+    el(`text`, { x: cx + 16, y: cy + 18, class: s.up ? `t` : `tm` }, g, s.name.length > 24 ? s.name.slice(0, 23) + `…` : s.name);
+    if (s.up) {
+      const bx = cx + colW - 140;
+      el(`rect`, { x: bx, y: cy + 10, width: 46, height: 6, rx: 3, fill: `rgba(255,255,255,0.1)` }, g);
+      el(`rect`, { x: bx, y: cy + 10, width: Math.max(2, 46 * Math.min(100, s.cpu) / 100), height: 6, rx: 3, fill: cpuColor(s.cpu) }, g);
+      el(`text`, { x: cx + colW - 14, y: cy + 18, class: `t`, "text-anchor": `end` }, g, fmtRate((s.rx || 0) + (s.tx || 0)));
+    } else {
+      el(`text`, { x: cx + colW - 14, y: cy + 18, class: `tm`, "text-anchor": `end` }, g, `off`);
+    }
+  });
+  return { x, y, w, h, tot };
+}
+
+function flowPath(d, rate, color) {
+  el(`path`, { d, class: `base`, stroke: color, "stroke-width": width(rate) + 2 });
+  const p = el(`path`, { d, class: `fl`, stroke: color, "stroke-width": width(rate) });
+  p.style.setProperty(`--gap`, `${(6 + width(rate)).toFixed(1)}px`);   // thicker line, wider gaps
+  p.style.setProperty(`--dur`, `${dur(rate).toFixed(2)}s`);
+}
+
+async function render() {
+  let up, rx, tx, cpu, mem, hrx, htx, lapsrc;
+  try {
+    [up, rx, tx, cpu, mem, hrx, htx, lapsrc] = await Promise.all([q(Q.up), q(Q.rx), q(Q.tx), q(Q.cpu), q(Q.mem), q(Q.hrx), q(Q.htx), q(Q.lap)]);
+  } catch (e) {
+    svg.innerHTML = ``;
+    const VW = viewW();
+    svg.setAttribute(`viewBox`, `0 0 ${VW} 120`);
+    fit(120);
+    el(`text`, { x: VW / 2, y: 55, class: `th`, "text-anchor": `middle` }, null, "Can’t reach Prometheus");
+    el(`text`, { x: VW / 2, y: 82, class: `tm`, "text-anchor": `middle` }, null, `Tried ${PROM} · check PROM in the SETTINGS block of this file · retrying every ${REFRESH_MS / 1000} s`);
+    return;
+  }
+  const by = (res) => Object.fromEntries(res.map(r => [ip(r.metric.instance), parseFloat(r.value[1])]));
+  const RX = by(rx), TX = by(tx), CPU = by(cpu), MEM = by(mem), HRX = by(hrx), HTX = by(htx);
+  const hosts = up.map(r => {
+    const a = ip(r.metric.instance);
+    return { ip: a, name: r.metric.hostname || a, up: r.value[1] === `1`, rx: RX[a], tx: TX[a], cpu: CPU[a] || 0, mem: MEM[a] || 0, hrx: HRX[a], htx: HTX[a] };
+  });
+  const sort = (a, b) => (b.up - a.up) || (((b.rx || 0) + (b.tx || 0)) - ((a.rx || 0) + (a.tx || 0)));
+  const laptop = hosts.find(h => h.ip === PC.ip);
+  const isPve = h => h.ip === BOX1.ip || h.ip === BOX2.ip;
+  const vms2 = hosts.filter(h => BOX2_VMS.includes(h.ip)).sort(sort);
+  const vms1 = hosts.filter(h => h.ip !== PC.ip && !BOX2_VMS.includes(h.ip) && !isPve(h)).sort(sort);
+
+  svg.innerHTML = ``;
+  const VW = viewW(), boxW = Math.round(VW * 0.5);
+  const A = drawHostBox(10, 10, boxW, BOX1.title, vms1, hosts.find(h => h.ip === BOX1.ip));
+  const B = drawHostBox(10, A.y + A.h + 14, boxW, BOX2.title, vms2, hosts.find(h => h.ip === BOX2.ip));
+  const H = B.y + B.h + 10;
+  const fullH = H + (DEMO ? 24 : 0);   // room for the demo note
+  svg.setAttribute(`viewBox`, `0 0 ${VW} ${fullH}`);
+  fit(fullH);
+
+  // right-hand side: the PC at the right edge, home network midway between the host boxes and the PC, internet above it
+  const lap = { x: VW - 10 - 230, y: 0, w: 230, h: 176 };
+  const hub = { x: 0, y: Math.max(H / 2 - 44, 136), w: 190, h: 88 };
+  hub.x = Math.round((A.x + A.w + lap.x) / 2 - hub.w / 2);
+  lap.y = hub.y + hub.h / 2 - lap.h / 2;
+  const net = { x: hub.x + hub.w / 2 - 125, y: 14, w: 250, h: 66 };
+  const lan = A.tot + B.tot;
+  // the PC traffic by source (LAN vs internet); missing keys mean the counters are not there
+  const src = {};
+  lapsrc.forEach(r => { src[`${r.metric.direction}_${r.metric.peer}`] = parseFloat(r.value[1]); });
+  const haveSrc = [`in_lan`, `in_internet`, `out_lan`, `out_internet`].every(k => k in src);
+
+  // flows: hosts -> home network -> the PC
+  const hy = hub.y + hub.h / 2;
+  flowPath(`M ${A.x + A.w} ${A.y + A.h / 2} C ${A.x + A.w + 70} ${A.y + A.h / 2}, ${hub.x - 70} ${hy - 12}, ${hub.x} ${hy - 12}`, A.tot, `#2dd4bf`);
+  flowPath(`M ${B.x + B.w} ${B.y + B.h / 2} C ${B.x + B.w + 70} ${B.y + B.h / 2}, ${hub.x - 70} ${hy + 12}, ${hub.x} ${hy + 12}`, B.tot, `#2dd4bf`);
+  const lapUp = laptop && laptop.up;
+  if (lapUp && haveSrc) {
+    flowPath(`M ${net.x + net.w / 2} ${net.y + net.h} L ${net.x + net.w / 2} ${hub.y}`, src.in_internet + src.out_internet, `#fb923c`);
+    flowPath(`M ${hub.x + hub.w} ${hy - 10} L ${lap.x} ${hy - 10}`, src.in_lan, `#a78bfa`);
+    flowPath(`M ${hub.x + hub.w} ${hy + 10} L ${lap.x} ${hy + 10}`, src.in_internet, `#fb923c`);
+  } else {
+    flowPath(`M ${hub.x + hub.w} ${hy} L ${lap.x} ${hy}`, lapUp ? (laptop.rx || 0) : 0, `#a78bfa`);
+  }
+
+  el(`rect`, { x: net.x, y: net.y, width: net.w, height: net.h, rx: 14, class: `box`, stroke: `rgba(251,146,60,0.55)` });
+  el(`text`, { x: net.x + net.w / 2, y: net.y + 28, class: `th`, "text-anchor": `middle` }, null, `Internet`);
+  el(`text`, { x: net.x + net.w / 2, y: net.y + 51, class: `tm`, "text-anchor": `middle` }, null,
+     lapUp && haveSrc ? `${PC.title} ↓ ${fmtRate(src.in_internet)} ↑ ${fmtRate(src.out_internet)}` : GATEWAY_TEXT);
+
+  el(`rect`, { x: hub.x, y: hub.y, width: hub.w, height: hub.h, rx: 14, class: `box` });
+  el(`text`, { x: hub.x + hub.w / 2, y: hub.y + 30, class: `th`, "text-anchor": `middle` }, null, `Home network`);
+  el(`text`, { x: hub.x + hub.w / 2, y: hub.y + 54, class: `tm`, "text-anchor": `middle` }, null, NETWORK_TEXT);
+  el(`text`, { x: hub.x + hub.w / 2, y: hub.y + 76, class: `t`, "text-anchor": `middle` }, null, `servers ${fmtRate(lan)}`);
+
+  el(`rect`, { x: lap.x, y: lap.y, width: lap.w, height: lap.h, rx: 14, class: `box`, stroke: `rgba(167,139,250,0.55)` });
+  el(`text`, { x: lap.x + 18, y: lap.y + 30, class: `th` }, null, PC.title);
+  if (lapUp) {
+    const inAll = haveSrc ? src.in_lan + src.in_internet : laptop.rx;
+    const outAll = haveSrc ? src.out_lan + src.out_internet : laptop.tx;
+    el(`text`, { x: lap.x + 18, y: lap.y + 66, class: `big` }, null, fmtRate(inAll));
+    el(`text`, { x: lap.x + 18, y: lap.y + 86, class: `tm` }, null, `in · out ${fmtRate(outAll)}`);
+    if (haveSrc) {
+      el(`circle`, { cx: lap.x + 22, cy: lap.y + 103, r: 4, fill: `#a78bfa` });
+      el(`text`, { x: lap.x + 32, y: lap.y + 108, class: `tm` }, null, `home network ${fmtRate(src.in_lan)}`);
+      el(`circle`, { cx: lap.x + 22, cy: lap.y + 123, r: 4, fill: `#fb923c` });
+      el(`text`, { x: lap.x + 32, y: lap.y + 128, class: `tm` }, null, `internet ${fmtRate(src.in_internet)}`);
+    }
+    el(`rect`, { x: lap.x + 18, y: lap.y + 142, width: 110, height: 7, rx: 3.5, fill: `rgba(255,255,255,0.1)` });
+    el(`rect`, { x: lap.x + 18, y: lap.y + 142, width: Math.max(2, 110 * Math.min(100, laptop.cpu) / 100), height: 7, rx: 3.5, fill: cpuColor(laptop.cpu) });
+    el(`text`, { x: lap.x + 138, y: lap.y + 149, class: `tm` }, null, `CPU ${Math.round(laptop.cpu)}%`);
+    el(`text`, { x: lap.x + 18, y: lap.y + 166, class: `tm` }, null, `memory ${Math.round(laptop.mem)}%`);
+  } else {
+    el(`text`, { x: lap.x + 18, y: lap.y + 70, class: `tm` }, null, `no data from node_exporter`);
+  }
+  if (DEMO) el(`text`, { x: 14, y: H + 12, class: `t` }, null, `Demo data. To show your own lab, open this file in a text editor, fill in the SETTINGS block and set DEMO to false.`);
+  const now = new Date();
+  el(`text`, { x: VW - 10, y: H - 4, class: `tm`, "text-anchor": `end` }, null, `${DEMO ? `demo` : `live`} · ${now.toLocaleTimeString([], { hour: `2-digit`, minute: `2-digit`, second: `2-digit` })}`);
+}
+// Lay the drawing out at the frame's real pixel width (min 1100, below that it scales down to fit),
+// and size the Homepage frame to the drawing's height (same origin, so the page can set it).
+function viewW() { return Math.max(1100, Math.round(svg.getBoundingClientRect().width || document.documentElement.clientWidth || 1200)); }
+function fit(h) {
+  try { if (window.frameElement) window.frameElement.style.height = `${Math.ceil(h * svg.getBoundingClientRect().width / viewW()) + 2}px`; } catch (e) {}
+}
+// redraw only when the width changes (setting the frame height also fires resize)
+let resizeT, lastW = window.innerWidth;
+window.addEventListener(`resize`, () => {
+  if (window.innerWidth === lastW) return;
+  lastW = window.innerWidth; clearTimeout(resizeT); resizeT = setTimeout(render, 400);
+});
+render();
+setInterval(render, REFRESH_MS);
+</script>
+</body>
+</html>
